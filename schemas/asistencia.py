@@ -1,8 +1,22 @@
 from pydantic import BaseModel
+from typing import Optional
 from datetime import date, time
 
 class InscripcionInput(BaseModel):
     actividad_id: int
+
+
+class UnirseActividadInput(BaseModel):
+    token: Optional[str] = None
+    llave: Optional[str] = None
+
+
+class UnirsePorLlaveInput(BaseModel):
+    llave: str
+
+
+class AgregarInvitadosInput(BaseModel):
+    num_cuentas: list[str]
 
 class InscripcionResponse(BaseModel):
     id: int

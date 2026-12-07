@@ -11,7 +11,7 @@ from controllers.carrera_controller import (
     desactivar_carrera_controller,
     activar_carrera_controller
 )
-from core.security import admin_general
+from core.security import admin_general, admin_horas
 
 router = APIRouter()
 
@@ -35,7 +35,7 @@ def obtener_carreras(request: Request, db: Session = Depends(get_db)):
     response_model=list[CarreraResponse],
     tags=["Carreras"],
 )
-@admin_general
+@admin_horas
 def obtener_catalogo_carreras(request: Request, db: Session = Depends(get_db)):
     return obtener_carreras_activas_controller(db)
 

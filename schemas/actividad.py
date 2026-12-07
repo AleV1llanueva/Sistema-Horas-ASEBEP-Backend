@@ -14,6 +14,9 @@ class CrearActividadInput(BaseModel):
     hora_inicio: time
     hora_final: time
     cupos: int
+    es_privada: bool = False
+    carreras: list[int] = []
+    llave_acceso: Optional[str] = None
 
     @field_validator("titulo", "descripcion", "ubicacion")
     @classmethod
@@ -83,6 +86,20 @@ class CrearActividadInput(BaseModel):
             raise ValueError("La hora final debe ser mayor a la hora inicial")
         return v
 
+    @field_validator("llave_acceso")
+    @classmethod
+    def validar_llave_acceso(cls, v):
+        if v is None:
+            return v
+        llave = v.strip()
+        if llave == "":
+            return ""
+        if not 4 <= len(llave) <= 64:
+            raise ValueError(
+                "La llave de acceso debe tener entre 4 y 64 caracteres"
+            )
+        return llave
+
 
 class ActividadResponse(BaseModel):
     id: int
@@ -96,6 +113,27 @@ class ActividadResponse(BaseModel):
     cupos: int
     cupos_disponibles: int
     estado: str
+    es_privada: bool = False
+    carreras: list[int] = []
+    tiene_llave: bool = False
+    token_acceso: Optional[str] = None
 
     class Config:
         from_attributes = True
+
+
+class ActividadAccesoResponse(BaseModel):
+    id: int
+    titulo: str
+    descripcion: str
+    ubicacion: str
+    fecha_actividad: date
+    hora_inicio: time
+    hora_final: time
+    horas_asignar: int
+    cupos: int
+    cupos_disponibles: int
+    es_privada: bool
+    carreras: list[int] = []
+    puede_unirse: bool
+    motivo: Optional[str] = None

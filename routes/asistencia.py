@@ -3,10 +3,13 @@ from sqlalchemy.orm import Session
 from typing import List
 from utils.database import get_db
 from schemas.asistencia import (
+    AgregarInvitadosInput,
     InscripcionInput,
     InscripcionResponse,
     MisInscripcionesResponse,
     HistorialActividadesResponse,
+    UnirseActividadInput,
+    UnirsePorLlaveInput,
 )
 from controllers.asistencia_controller import (
     inscribirse_controller, 
@@ -18,6 +21,10 @@ from controllers.asistencia_controller import (
     registrar_salida_qr_controller,
     registrar_entrada_manual_controller,
     registrar_salida_manual_controller,
+    agregar_estudiante_actividad_controller,
+    agregar_invitados_controller,
+    unirse_actividad_controller,
+    unirse_por_llave_controller,
     ver_lista_asistencia_controller,
     historial_actividades_controller,
 )
@@ -95,6 +102,70 @@ def registrar_entrada_manual(request: Request, actividad_id: int, num_cuenta: st
 @admin_horas
 def registrar_salida_manual(request: Request, actividad_id: int, num_cuenta: str, db: Session = Depends(get_db)):
     return registrar_salida_manual_controller(actividad_id, num_cuenta, db)
+
+#Unirse a una actividad privada con token o llave
+@router.post(
+    "/asistencias/actividades/{actividad_id}/unirse",
+    response_model=InscripcionResponse,
+    tags=["Asistencias"],
+)
+@becario
+def unirse_actividad(
+    request: Request,
+    actividad_id: int,
+    data: UnirseActividadInput,
+    db: Session = Depends(get_db),
+):
+    return unirse_actividad_controller(
+        actividad_id, data, request.state.num_cuenta, db
+    )
+
+
+#Unirse a una actividad privada solo con la llave
+@router.post(
+    "/asistencias/unirse",
+    response_model=InscripcionResponse,
+    tags=["Asistencias"],
+)
+@becario
+def unirse_por_llave(
+    request: Request,
+    data: UnirsePorLlaveInput,
+    db: Session = Depends(get_db),
+):
+    return unirse_por_llave_controller(
+        data, request.state.num_cuenta, db
+    )
+
+
+#Agregar estudiantes directamente a una actividad
+@router.post(
+    "/asistencias/actividades/{actividad_id}/invitados",
+    tags=["Asistencias"],
+)
+@admin_horas
+def agregar_invitados(
+    request: Request,
+    actividad_id: int,
+    data: AgregarInvitadosInput,
+    db: Session = Depends(get_db),
+):
+    return agregar_invitados_controller(actividad_id, data, db)
+
+
+#Agregar retroactivamente a un estudiante a una actividad finalizada
+@router.post(
+    "/asistencias/actividades/{actividad_id}/estudiantes/{num_cuenta}",
+    tags=["Asistencias"],
+)
+@admin_horas
+def agregar_estudiante_actividad(
+    request: Request,
+    actividad_id: int,
+    num_cuenta: str,
+    db: Session = Depends(get_db),
+):
+    return agregar_estudiante_actividad_controller(actividad_id, num_cuenta, db)
 
 #Ver todas las asistencias
 @router.get("/asistencias/actividades/{actividad_id}", tags=["Asistencias"])
