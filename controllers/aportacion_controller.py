@@ -420,6 +420,7 @@ def listar_aportaciones_pendientes_controller(db: Session):
             "ruta_pdf": a.ruta_pdf,
             "ruta_imagen": a.ruta_imagen,
             "estado": a.estado.nombre_estado if a.estado else "Desconocido",
+            "meses_aprobados": a.meses_aprobados,
             "fecha_subida": a.fecha_subida,
             "comentario": a.comentario
         }
