@@ -251,6 +251,82 @@ def _eliminar_archivos(rutas: list[str]) -> None:
             pass
 
 
+def _ruta_absoluta_comprobante(ruta_registrada: str) -> str | None:
+    """
+    Resuelve la ruta almacenada en la base a una ruta absoluta dentro de
+    `uploads/aportaciones`. Devuelve `None` si la ruta no es válida o queda
+    fuera de la carpeta permitida, para no borrar archivos ajenos.
+    """
+    ruta = (ruta_registrada or "").strip()
+    if not ruta:
+        return None
+
+    carpeta = os.path.join(str(DIRECTORIO_PROYECTO), CARPETA_DESTINO)
+
+    if os.path.isabs(ruta):
+        ruta_absoluta = os.path.abspath(ruta)
+    elif os.path.dirname(ruta):
+        ruta_absoluta = os.path.abspath(
+            os.path.join(str(DIRECTORIO_PROYECTO), ruta)
+        )
+    else:
+        ruta_absoluta = os.path.abspath(os.path.join(carpeta, ruta))
+
+    if os.path.commonpath([carpeta, ruta_absoluta]) != carpeta:
+        return None
+
+    return ruta_absoluta
+
+
+def eliminar_comprobante_aportacion(aportacion: Aportacion) -> list[str]:
+    """
+    Borra del disco los comprobantes de una aportación y limpia sus rutas.
+
+    Se usa al aprobar una aportación y desde el script de limpieza. Nunca
+    lanza excepciones: si el archivo ya no existe (o no se puede resolver),
+    se registra y se sigue con el resto. Devuelve las rutas eliminadas.
+    """
+    rutas = [
+        ruta
+        for ruta in (aportacion.ruta_pdf, aportacion.ruta_imagen)
+        if ruta
+    ]
+
+    # `ruta_pdf` puede apuntar al mismo archivo que `ruta_imagen` cuando solo
+    # se adjuntó una imagen: se procesa una sola vez al borrar.
+    vistas: set[str] = set()
+    eliminadas: list[str] = []
+
+    for ruta in rutas:
+        ruta_absoluta = _ruta_absoluta_comprobante(ruta)
+
+        if not ruta_absoluta:
+            print(
+                f"[aportaciones] Se omite ruta de comprobante no válida "
+                f"(aportación {aportacion.id}): {ruta}"
+            )
+            continue
+
+        if ruta_absoluta in vistas:
+            continue
+        vistas.add(ruta_absoluta)
+
+        try:
+            if os.path.isfile(ruta_absoluta):
+                os.remove(ruta_absoluta)
+                eliminadas.append(ruta_absoluta)
+        except OSError as error:
+            print(
+                f"[aportaciones] No se pudo eliminar el comprobante de la "
+                f"aportación {aportacion.id} ({ruta_absoluta}): {error}"
+            )
+
+    aportacion.ruta_pdf = None
+    aportacion.ruta_imagen = None
+
+    return eliminadas
+
+
 MONTO_POR_MES = 20
 
 
@@ -271,28 +347,20 @@ def obtener_archivo_aportacion_controller(aportacion_id: int, db: Session):
 
     ruta_registrada = (aportacion.ruta_pdf or "").strip()
     if not ruta_registrada:
+        if aportacion.estado and aportacion.estado.nombre_estado == "Aprobado":
+            raise HTTPException(
+                status_code=404,
+                detail="El comprobante de esta aportación ya fue depurado tras su aprobación",
+            )
         raise HTTPException(
             status_code=404, detail="La aportación no tiene comprobante registrado"
         )
 
-    carpeta = os.path.join(str(DIRECTORIO_PROYECTO), CARPETA_DESTINO)
-
     # Las rutas guardadas incluyen sus carpetas (uploads/aportaciones/x.pdf),
     # así que se resuelven completas desde la raíz del proyecto. Si la fila
     # guardó solo el nombre del archivo, se antepone la carpeta destino.
-    if os.path.isabs(ruta_registrada):
-        ruta_absoluta = os.path.abspath(ruta_registrada)
-    elif os.path.dirname(ruta_registrada):
-        ruta_absoluta = os.path.abspath(
-            os.path.join(str(DIRECTORIO_PROYECTO), ruta_registrada)
-        )
-    else:
-        ruta_absoluta = os.path.abspath(
-            os.path.join(carpeta, ruta_registrada)
-        )
-
-    # Nunca servir archivos fuera del directorio de aportaciones.
-    if os.path.commonpath([carpeta, ruta_absoluta]) != carpeta:
+    ruta_absoluta = _ruta_absoluta_comprobante(ruta_registrada)
+    if not ruta_absoluta:
         raise HTTPException(
             status_code=400, detail="La ruta del comprobante no es válida"
         )
@@ -383,6 +451,25 @@ def revisar_aportacion_controller(
 
     db.commit()
     db.refresh(aportacion)
+
+    # 6. Al aprobar, liberar el comprobante del disco. Se hace después del
+    #    commit para no perder la decisión si el borrado falla: la función
+    #    no lanza excepciones y solo registra los errores. Las rutas se
+    #    limpian aunque el archivo ya no exista en disco.
+    if nombre_estado == "Aprobado" and (
+        aportacion.ruta_pdf or aportacion.ruta_imagen
+    ):
+        eliminar_comprobante_aportacion(aportacion)
+        try:
+            db.commit()
+        except SQLAlchemyError as error:
+            # La aprobación quedó guardada; solo falló limpiar las rutas.
+            db.rollback()
+            print(
+                f"[aportaciones] No se pudieron limpiar las rutas del "
+                f"comprobante de la aportación {aportacion_id}: {error}"
+            )
+        db.refresh(aportacion)
 
     return {
         "mensaje": f"Aportación actualizada a '{nombre_estado}' exitosamente",

@@ -10,7 +10,9 @@ class Aportacion(Base):
     num_cuenta = Column(String, nullable=False)
     num_referencia = Column(String, unique=True, index=True, nullable=False)
     descripcion= Column(String, nullable=True)
-    ruta_pdf = Column(String, nullable=False)
+    # Ambas rutas son opcionales: al aprobar una aportación el comprobante
+    # se elimina del disco y las rutas se limpian (quedan en NULL).
+    ruta_pdf = Column(String, nullable=True)
     ruta_imagen = Column(String, nullable=True)
     estado_aportacion_id = Column(Integer, ForeignKey("estados_aportacion.id"), nullable=False)
     fecha_subida = Column(DateTime, default=datetime.now)

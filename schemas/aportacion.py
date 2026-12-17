@@ -15,7 +15,7 @@ class AportacionResponse(BaseModel):
     num_cuenta: str
     num_referencia: str
     descripcion: Optional[str]
-    ruta_pdf: str
+    ruta_pdf: Optional[str] = None
     ruta_imagen: Optional[str] = None
     estado: str
     meses_aprobados: int = 0
