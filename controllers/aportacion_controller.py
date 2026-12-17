@@ -450,6 +450,10 @@ def _serializar_aportacion(
         "comentario": a.comentario,
         "meses": estados,
         "primero_pendiente": meses_aportacion.primero_pendiente(estados),
+        "cubierto_hasta": meses_aportacion.cubierto_hasta(estados),
+        "cubierto_hasta_texto": meses_aportacion.describir_mes(
+            meses_aportacion.cubierto_hasta(estados)
+        ),
         "nombre_estudiante": nombre_estudiante,
     }
 

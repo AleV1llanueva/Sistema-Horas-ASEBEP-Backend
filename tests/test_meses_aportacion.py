@@ -110,6 +110,15 @@ def test_estado_meses_pagados_previos_y_aprobados():
     # 2 previos (2025-02, 2025-03) + 3 aprobados (2025-04..2025-06).
     assert pagados == ["2025-02", "2025-03", "2025-04", "2025-05", "2025-06"]
     assert regla.primero_pendiente(estados) == "2025-07"
+    assert regla.cubierto_hasta(estados) == "2025-06"
+    assert regla.describir_mes("2025-06") == "Junio 2025"
+
+
+def test_cubierto_hasta_sin_meses_pagados():
+    estados = regla.estado_meses(_becario(), [], hoy=date(2026, 12, 1))
+
+    assert regla.cubierto_hasta(estados) is None
+    assert regla.describir_mes(None) is None
 
 
 def test_estado_no_iniciado_no_bloquea_y_es_pendiente_para_regla():

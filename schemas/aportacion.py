@@ -23,6 +23,8 @@ class AportacionResponse(BaseModel):
     comentario: Optional[str] = None
     meses: list[MesAportacion] = []
     primero_pendiente: Optional[str] = None
+    cubierto_hasta: Optional[str] = None
+    cubierto_hasta_texto: Optional[str] = None
     nombre_estudiante: Optional[str] = None
 
     class Config:

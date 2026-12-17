@@ -192,6 +192,55 @@ def primero_pendiente(estados: list[dict]) -> str | None:
     return None
 
 
+def cubierto_hasta(estados: list[dict]) -> str | None:
+    """
+    Clave del último mes pagado en la lista, o None si no hay ninguno.
+
+    Es el mes hasta el que cubren las aportaciones del becario.
+    """
+    cubierto = None
+
+    for mes in estados:
+        if mes["estado"] == PAGADO:
+            cubierto = mes["clave"]
+
+    return cubierto
+
+
+NOMBRES_MES = (
+    "Enero",
+    "Febrero",
+    "Marzo",
+    "Abril",
+    "Mayo",
+    "Junio",
+    "Julio",
+    "Agosto",
+    "Septiembre",
+    "Octubre",
+    "Noviembre",
+    "Diciembre",
+)
+
+
+def describir_mes(clave: str | None) -> str | None:
+    """Convierte 'YYYY-MM' en 'Noviembre 2026'."""
+    if not clave:
+        return None
+
+    try:
+        anio, mes = clave.split("-")
+        anio_num = int(anio)
+        mes_num = int(mes)
+    except (ValueError, AttributeError):
+        return None
+
+    if not 1 <= mes_num <= 12:
+        return None
+
+    return f"{NOMBRES_MES[mes_num - 1]} {anio_num}"
+
+
 def meses_disponibles_para_aprobar(estados: list[dict]) -> list[str]:
     """
     Claves de los meses que se pueden aprobar con un comprobante hoy.
