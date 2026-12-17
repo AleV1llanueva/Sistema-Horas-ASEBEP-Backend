@@ -23,9 +23,22 @@ class AportacionResponse(BaseModel):
     comentario: Optional[str] = None
     meses: list[MesAportacion] = []
     primero_pendiente: Optional[str] = None
+    nombre_estudiante: Optional[str] = None
 
     class Config:
         from_attributes = True
+
+class AportacionesPaginadasResponse(BaseModel):
+    """
+    Página de aportaciones junto con los totales necesarios
+    para construir la navegación en el cliente.
+    """
+    elementos: list[AportacionResponse]
+    total: int
+    pagina: int
+    limite: int
+    total_paginas: int
+
 
 class RevisionAportacionInput(BaseModel):
     estado: str

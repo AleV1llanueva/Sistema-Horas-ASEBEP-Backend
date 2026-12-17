@@ -373,3 +373,139 @@ def test_revision_sin_comentario_responde_json_400(
     assert respuesta.status_code == 400
     assert "application/json" in respuesta.headers["content-type"]
     assert "justificación" in respuesta.json()["detail"]
+
+
+def test_pendientes_sin_pagina_devuelve_lista_completa(
+    db, cliente, estado_pendiente
+):
+    """Compatibilidad: sin pagina ni limite se devuelve la lista completa."""
+    for indice in range(6):
+        _aportacion(db, estado_pendiente, f"AP-FULL-{indice}")
+
+    respuesta = cliente.get(
+        "/aportaciones/pendientes",
+        headers=cabecera("Admin Aportaciones"),
+    )
+
+    assert respuesta.status_code == 200
+    assert isinstance(respuesta.json(), list)
+    assert len(respuesta.json()) == 6
+
+
+def test_pendientes_paginados_devuelve_cuatro_por_pagina(
+    db, cliente, estado_pendiente
+):
+    """Con pagina y limite se devuelve una página con totales."""
+    for indice in range(10):
+        _aportacion(db, estado_pendiente, f"AP-PAG-{indice}")
+
+    respuesta = cliente.get(
+        "/aportaciones/pendientes",
+        params={"pagina": 1, "limite": 4},
+        headers=cabecera("Admin Aportaciones"),
+    )
+
+    assert respuesta.status_code == 200
+    cuerpo = respuesta.json()
+    assert cuerpo["total"] == 10
+    assert cuerpo["pagina"] == 1
+    assert cuerpo["limite"] == 4
+    assert cuerpo["total_paginas"] == 3
+    assert len(cuerpo["elementos"]) == 4
+
+    ultima = cliente.get(
+        "/aportaciones/pendientes",
+        params={"pagina": 3, "limite": 4},
+        headers=cabecera("Admin Aportaciones"),
+    ).json()
+    assert len(ultima["elementos"]) == 2
+
+
+def test_pendientes_paginados_filtra_por_estado(
+    db, cliente, estado_pendiente
+):
+    aprobado = EstadoAportacion(nombre_estado="Aprobado")
+    db.add(aprobado)
+    db.commit()
+
+    for indice in range(5):
+        _aportacion(db, estado_pendiente, f"AP-PEND-{indice}")
+    for indice in range(3):
+        _aportacion(db, aprobado, f"AP-APROB-{indice}")
+
+    respuesta = cliente.get(
+        "/aportaciones/pendientes",
+        params={"pagina": 1, "limite": 4, "estado": "Aprobado"},
+        headers=cabecera("Admin Aportaciones"),
+    )
+
+    assert respuesta.status_code == 200
+    cuerpo = respuesta.json()
+    assert cuerpo["total"] == 3
+    assert cuerpo["total_paginas"] == 1
+    assert all(
+        fila["estado"] == "Aprobado" for fila in cuerpo["elementos"]
+    )
+
+
+def test_pendientes_paginados_ordenan_mas_recientes_primero(
+    db, cliente, estado_pendiente
+):
+    """El listado se ordena por fecha_subida descendente, id como desempate."""
+    from datetime import datetime, timedelta
+
+    base = datetime(2025, 1, 1, 10, 0, 0)
+    for indice in range(5):
+        aportacion = _aportacion(db, estado_pendiente, f"AP-ORD-{indice}")
+        aportacion.fecha_subida = base + timedelta(minutes=indice)
+        db.commit()
+
+    cuerpo = cliente.get(
+        "/aportaciones/pendientes",
+        params={"pagina": 1, "limite": 2},
+        headers=cabecera("Admin Aportaciones"),
+    ).json()
+
+    referencias = [fila["num_referencia"] for fila in cuerpo["elementos"]]
+    assert referencias == ["AP-ORD-4", "AP-ORD-3"]
+
+
+def test_pendientes_paginados_buscan_por_cuenta_y_nombre(
+    db, cliente, estado_pendiente
+):
+    from models import Usuario
+
+    db.add(
+        Usuario(
+            num_cuenta=CUENTA,
+            primer_nombre="Ana",
+            primer_apellido="López",
+        )
+    )
+    db.add(
+        Usuario(
+            num_cuenta="20211000002",
+            primer_nombre="Beto",
+            primer_apellido="Ramírez",
+        )
+    )
+    _aportacion(db, estado_pendiente, "AP-ANA", cuenta=CUENTA)
+    _aportacion(db, estado_pendiente, "AP-BETO", cuenta="20211000002")
+    db.commit()
+
+    por_nombre = cliente.get(
+        "/aportaciones/pendientes",
+        params={"pagina": 1, "limite": 4, "busqueda": "an"},
+        headers=cabecera("Admin Aportaciones"),
+    ).json()
+    assert por_nombre["total"] == 1
+    assert por_nombre["elementos"][0]["num_referencia"] == "AP-ANA"
+    assert por_nombre["elementos"][0]["nombre_estudiante"] == "Ana López"
+
+    por_cuenta = cliente.get(
+        "/aportaciones/pendientes",
+        params={"pagina": 1, "limite": 4, "busqueda": "20211000002"},
+        headers=cabecera("Admin Aportaciones"),
+    ).json()
+    assert por_cuenta["total"] == 1
+    assert por_cuenta["elementos"][0]["num_referencia"] == "AP-BETO"

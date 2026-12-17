@@ -5,11 +5,13 @@ from datetime import datetime
 from pathlib import Path
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from models.aportacion import Aportacion
 from models.estado_aportación import EstadoAportacion
 from models.becario import Becario
+from models.usuario import Usuario
 from utils import meses_aportacion
 
 
@@ -414,14 +416,26 @@ def _estados_meses_becario(becario: Becario | None, db: Session) -> list[dict]:
     return meses_aportacion.estado_meses(becario, aprobadas)
 
 
-def _serializar_aportacion(a: Aportacion, db: Session) -> dict:
-    """Aportación en formato de respuesta, con el estado de meses del becario."""
-    becario = (
-        db.query(Becario).filter(Becario.num_cuenta == a.num_cuenta).first()
-    )
-    # Los estados reflejan lo ya aprobado en el sistema, sin contar la
-    # aportación que se está revisando (sigue Pendiente hasta guardarse).
-    estados = _estados_meses_becario(becario, db)
+def _serializar_aportacion(
+    a: Aportacion,
+    db: Session,
+    *,
+    estados: list[dict] | None = None,
+    nombre_estudiante: str | None = None,
+) -> dict:
+    """
+    Aportación en formato de respuesta, con el estado de meses del becario.
+
+    Permite recibir los estados ya calculados y el nombre del estudiante para
+    evitar consultas repetidas cuando se serializa un lote.
+    """
+    if estados is None:
+        becario = (
+            db.query(Becario).filter(Becario.num_cuenta == a.num_cuenta).first()
+        )
+        # Los estados reflejan lo ya aprobado en el sistema, sin contar la
+        # aportación que se está revisando (sigue Pendiente hasta guardarse).
+        estados = _estados_meses_becario(becario, db)
 
     return {
         "id": a.id,
@@ -436,16 +450,184 @@ def _serializar_aportacion(a: Aportacion, db: Session) -> dict:
         "comentario": a.comentario,
         "meses": estados,
         "primero_pendiente": meses_aportacion.primero_pendiente(estados),
+        "nombre_estudiante": nombre_estudiante,
     }
 
 
+def _serializar_lote(aportaciones: list[Aportacion], db: Session) -> list[dict]:
+    """
+    Serializa un lote de aportaciones con pocas consultas.
+
+    Los estados de meses se calculan una sola vez por número de cuenta y se
+    reutilizan en todas las aportaciones de ese estudiante.
+    """
+    if not aportaciones:
+        return []
+
+    estado_aprobado_id = _id_estado("Aprobado", db)
+    cuentas = {a.num_cuenta for a in aportaciones}
+
+    becarios = (
+        db.query(Becario).filter(Becario.num_cuenta.in_(cuentas)).all()
+    )
+    becarios_por_cuenta = {b.num_cuenta: b for b in becarios}
+
+    aprobadas_por_cuenta: dict[str, list[Aportacion]] = {}
+    if estado_aprobado_id:
+        aprobadas = (
+            db.query(Aportacion)
+            .filter(
+                Aportacion.num_cuenta.in_(cuentas),
+                Aportacion.estado_aportacion_id == estado_aprobado_id,
+            )
+            .all()
+        )
+        for aprobada in aprobadas:
+            aprobadas_por_cuenta.setdefault(aprobada.num_cuenta, []).append(aprobada)
+
+    estados_por_cuenta = {
+        cuenta: (
+            meses_aportacion.estado_meses(
+                becarios_por_cuenta.get(cuenta),
+                aprobadas_por_cuenta.get(cuenta, []),
+            )
+            if becarios_por_cuenta.get(cuenta)
+            else []
+        )
+        for cuenta in cuentas
+    }
+
+    usuarios = (
+        db.query(Usuario).filter(Usuario.num_cuenta.in_(cuentas)).all()
+    )
+    nombres_por_cuenta = {
+        usuario.num_cuenta: " ".join(
+            parte
+            for parte in (
+                usuario.primer_nombre,
+                usuario.segundo_nombre,
+                usuario.primer_apellido,
+                usuario.segundo_apellido,
+            )
+            if parte
+        ).strip()
+        or None
+        for usuario in usuarios
+    }
+
+    return [
+        _serializar_aportacion(
+            a,
+            db,
+            estados=estados_por_cuenta.get(a.num_cuenta, []),
+            nombre_estudiante=nombres_por_cuenta.get(a.num_cuenta),
+        )
+        for a in aportaciones
+    ]
+
+
+def _id_estado(nombre_estado: str, db: Session) -> int | None:
+    estado = (
+        db.query(EstadoAportacion)
+        .filter(EstadoAportacion.nombre_estado == nombre_estado)
+        .first()
+    )
+    return estado.id if estado else None
+
+
 def mis_aportaciones_controller(num_cuenta: str, db:Session):
-    aportaciones = db.query(Aportacion).filter(Aportacion.num_cuenta == num_cuenta).all()
+    aportaciones = (
+        db.query(Aportacion)
+        .filter(Aportacion.num_cuenta == num_cuenta)
+        .order_by(Aportacion.fecha_subida.desc(), Aportacion.id.desc())
+        .all()
+    )
 
-    return [_serializar_aportacion(a, db) for a in aportaciones]
+    return _serializar_lote(aportaciones, db)
 
-def listar_aportaciones_pendientes_controller(db: Session):
 
-    aportaciones = db.query(Aportacion).all()
+def listar_aportaciones_pendientes_controller(
+    db: Session,
+    pagina: int | None = None,
+    limite: int | None = None,
+    estado: str | None = None,
+    busqueda: str | None = None,
+):
+    """
+    Lista las aportaciones para administración.
 
-    return [_serializar_aportacion(a, db) for a in aportaciones]
+    Sin `pagina` ni `limite` devuelve la lista completa (contrato anterior).
+    Con ambos devuelve una página junto con los totales. En ambos casos el
+    orden es más reciente primero.
+
+    `busqueda` filtra por número de cuenta, referencia o descripción.
+    """
+    consulta = db.query(Aportacion)
+
+    texto_estado = (estado or "").strip()
+    if texto_estado:
+        estado_filtro = (
+            db.query(EstadoAportacion)
+            .filter(EstadoAportacion.nombre_estado == texto_estado)
+            .first()
+        )
+        if not estado_filtro:
+            if pagina is not None and limite is not None:
+                return {
+                    "elementos": [],
+                    "total": 0,
+                    "pagina": pagina,
+                    "limite": limite,
+                    "total_paginas": 0,
+                }
+            return []
+        consulta = consulta.filter(
+            Aportacion.estado_aportacion_id == estado_filtro.id
+        )
+
+    texto_busqueda = (busqueda or "").strip().lower()
+    if texto_busqueda:
+        patron = f"%{texto_busqueda}%"
+        nombre_completo = func.lower(
+            func.coalesce(Usuario.primer_nombre, "")
+            + " "
+            + func.coalesce(Usuario.segundo_nombre, "")
+            + " "
+            + func.coalesce(Usuario.primer_apellido, "")
+            + " "
+            + func.coalesce(Usuario.segundo_apellido, "")
+        )
+        consulta = consulta.outerjoin(
+            Usuario, Aportacion.num_cuenta == Usuario.num_cuenta
+        ).filter(
+            or_(
+                func.lower(Aportacion.num_cuenta).like(patron),
+                func.lower(Aportacion.num_referencia).like(patron),
+                func.lower(func.coalesce(Aportacion.descripcion, "")).like(
+                    patron
+                ),
+                nombre_completo.like(patron),
+            )
+        )
+
+    orden = (Aportacion.fecha_subida.desc(), Aportacion.id.desc())
+    usar_paginacion = pagina is not None and limite is not None
+
+    if usar_paginacion:
+        total = consulta.count()
+        inicio = (pagina - 1) * limite
+        aportaciones = (
+            consulta.order_by(*orden).offset(inicio).limit(limite).all()
+        )
+        total_paginas = (total + limite - 1) // limite if total else 0
+
+        return {
+            "elementos": _serializar_lote(aportaciones, db),
+            "total": total,
+            "pagina": pagina,
+            "limite": limite,
+            "total_paginas": total_paginas,
+        }
+
+    aportaciones = consulta.order_by(*orden).all()
+    return _serializar_lote(aportaciones, db)
