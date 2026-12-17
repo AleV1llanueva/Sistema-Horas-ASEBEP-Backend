@@ -217,10 +217,28 @@ def test_post_exitoso_devuelve_json_con_todos_los_campos(
     assert cuerpo["ruta_pdf"] == cuerpo["ruta_imagen"]
 
 
-def test_revision_aprobada_suma_monto_al_becario(db, cliente, estado_pendiente):
+def _becario(db, **kwargs):
+    """Becario con inicio válido desde 2025-01 (periodo cobrable abierto)."""
+    datos = {
+        "num_cuenta": CUENTA,
+        "anio_inicio": 2025,
+        "mes_inicio": 1,
+        "monto_acumulado": 0,
+    }
+    datos.update(kwargs)
+    becario = Becario(**datos)
+    db.add(becario)
+    db.commit()
+    return becario
+
+
+def test_revision_aprobada_no_modifica_monto_acumulado(
+    db, cliente, estado_pendiente
+):
+    """Opción A: monto_acumulado solo almacena meses previos al sistema."""
     aprobado = EstadoAportacion(nombre_estado="Aprobado")
     db.add(aprobado)
-    db.add(Becario(num_cuenta=CUENTA, monto_acumulado=0))
+    _becario(db)
     aportacion = _aportacion(db, estado_pendiente, "AP-REV")
     db.commit()
 
@@ -239,7 +257,103 @@ def test_revision_aprobada_suma_monto_al_becario(db, cliente, estado_pendiente):
 
     db.expire_all()
     becario = db.query(Becario).filter(Becario.num_cuenta == CUENTA).first()
-    assert becario.monto_acumulado == 2 * controlador.MONTO_POR_MES
+    assert becario.monto_acumulado == 0
+
+
+def test_aprobar_mas_meses_de_lo_posible_es_rechazado(
+    db, cliente, estado_pendiente
+):
+    """No se puede aprobar más que los meses cobrables entre inicio y hoy."""
+    aprobado = EstadoAportacion(nombre_estado="Aprobado")
+    db.add(aprobado)
+    _becario(db, anio_inicio=2025, mes_inicio=2)
+    aportacion = _aportacion(db, estado_pendiente, "AP-EXC")
+    db.commit()
+
+    # La lista completa (2025-02..hoy) es finita; 10_000 excede siempre.
+    respuesta = cliente.put(
+        f"/aportaciones/{aportacion.id}",
+        headers=cabecera("Admin Aportaciones"),
+        json={"estado": "Aprobado", "meses_aprobados": 10000, "comentario": "x"},
+    )
+
+    assert respuesta.status_code == 400
+    assert "meses cobrables" in respuesta.json()["detail"].lower()
+
+
+def test_aprobar_11_meses_para_2024_permite_diciembre(db, cliente, estado_pendiente):
+    """2024: 11 meses (feb..dic) es válido."""
+    aprobado = EstadoAportacion(nombre_estado="Aprobado")
+    db.add(aprobado)
+    _becario(db, anio_inicio=2024, mes_inicio=2)
+    aportacion = _aportacion(db, estado_pendiente, "AP-2024")
+    db.commit()
+
+    respuesta = cliente.put(
+        f"/aportaciones/{aportacion.id}",
+        headers=cabecera("Admin Aportaciones"),
+        json={"estado": "Aprobado", "meses_aprobados": 11, "comentario": "x"},
+    )
+
+    assert respuesta.status_code == 200
+
+
+def test_aprobar_saltando_un_mes_pendiente_es_rechazado(
+    db, cliente, estado_pendiente
+):
+    """Pago lineal: aprobar sobre lo ya pagado no es válido."""
+    aprobado = EstadoAportacion(nombre_estado="Aprobado")
+    db.add(aprobado)
+    _becario(db, anio_inicio=2025, mes_inicio=2)
+    primera = _aportacion(db, estado_pendiente, "AP-1", cuenta=CUENTA)
+    segunda = _aportacion(db, estado_pendiente, "AP-2", cuenta=CUENTA)
+    db.commit()
+
+    r1 = cliente.put(
+        f"/aportaciones/{primera.id}",
+        headers=cabecera("Admin Aportaciones"),
+        json={"estado": "Aprobado", "meses_aprobados": 1, "comentario": "ok"},
+    )
+    assert r1.status_code == 200
+
+    r2 = cliente.put(
+        f"/aportaciones/{segunda.id}",
+        headers=cabecera("Admin Aportaciones"),
+        json={"estado": "Aprobado", "meses_aprobados": 1, "comentario": "ok"},
+    )
+    assert r2.status_code == 200
+
+
+def test_un_pago_aprobado_no_se_cuenta_dos_veces(
+    db, cliente, estado_pendiente
+):
+    aprobado = EstadoAportacion(nombre_estado="Aprobado")
+    db.add(aprobado)
+    _becario(db, anio_inicio=2025, mes_inicio=2)
+    aportacion = _aportacion(db, estado_pendiente, "AP-ONCE")
+    db.commit()
+
+    respuesta = cliente.put(
+        f"/aportaciones/{aportacion.id}",
+        headers=cabecera("Admin Aportaciones"),
+        json={"estado": "Aprobado", "meses_aprobados": 3, "comentario": "ok"},
+    )
+    assert respuesta.status_code == 200
+
+    unidades = db.query(Aportacion).filter(Aportacion.id == aportacion.id).first()
+    assert unidades.meses_aprobados == 3
+
+    from utils import meses_aportacion
+
+    becario = db.query(Becario).filter(Becario.num_cuenta == CUENTA).first()
+    estados = meses_aportacion.estado_meses(becario, [unidades])
+    pagados = [m for m in estados if m["estado"] == "pagado"]
+    assert len(pagados) == 3
+    assert estados[0]["clave"] == "2025-02"
+    assert estados[0]["estado"] == "pagado"
+    assert estados[3]["estado"] != "pagado"
+    # monto_acumulado no se suma encima: sigue en cero.
+    assert becario.monto_acumulado == 0
 
 
 def test_revision_sin_comentario_responde_json_400(

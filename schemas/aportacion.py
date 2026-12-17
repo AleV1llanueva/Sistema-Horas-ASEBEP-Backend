@@ -2,6 +2,14 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 from typing import Optional
 
+
+class MesAportacion(BaseModel):
+    clave: str
+    anio: int
+    mes: int
+    estado: str
+
+
 class AportacionResponse(BaseModel):
     id: int
     num_cuenta: str
@@ -13,6 +21,8 @@ class AportacionResponse(BaseModel):
     meses_aprobados: int = 0
     fecha_subida: datetime
     comentario: Optional[str] = None
+    meses: list[MesAportacion] = []
+    primero_pendiente: Optional[str] = None
 
     class Config:
         from_attributes = True

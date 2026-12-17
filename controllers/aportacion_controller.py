@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from models.aportacion import Aportacion
 from models.estado_aportación import EstadoAportacion
 from models.becario import Becario
+from utils import meses_aportacion
 
 
 CARPETA_DESTINO = "uploads/aportaciones"
@@ -351,26 +352,27 @@ def revisar_aportacion_controller(
                 status_code=400,
                 detail="Debe especificar una cantidad válida de meses",
             )
+
+        usuario = (
+            db.query(Becario)
+            .filter(Becario.num_cuenta == aportacion.num_cuenta)
+            .first()
+        )
+        estados = _estados_meses_becario(usuario, db)
+        error = meses_aportacion.validar_aprobacion(estados, meses_aprobados)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+
         nuevo_meses = meses_aprobados
     elif nombre_estado == "Rechazado":
         nuevo_meses = 0
     else:  # Pendiente
         nuevo_meses = 0
 
-    # 4. Ajustar el monto acumulado del becario con el delta real
-    usuario = (
-        db.query(Becario)
-        .filter(Becario.num_cuenta == aportacion.num_cuenta)
-        .first()
-    )
-    if usuario:
-        meses_previos_que_contaban = (
-            meses_anteriores if estado_anterior == "Aprobado" else 0
-        )
-        meses_nuevos_que_cuentan = nuevo_meses if nombre_estado == "Aprobado" else 0
-        delta = (meses_nuevos_que_cuentan - meses_previos_que_contaban) * MONTO_POR_MES
-        if delta:
-            usuario.monto_acumulado = max(0, (usuario.monto_acumulado or 0) + delta)
+    # 4. `monto_acumulado` guarda solo los meses previos al sistema.
+    # La aprobación de un comprobante ya no lo modifica: los meses del
+    # sistema se cuentan con `aportaciones.meses_aprobados`, para no
+    # contar el mismo pago dos veces.
 
     # 5. Persistir cambios en la aportación
     aportacion.estado_aportacion_id = estado_obj.id
@@ -388,41 +390,62 @@ def revisar_aportacion_controller(
         "comentario": aportacion.comentario,
     }
 
+def _estados_meses_becario(becario: Becario | None, db: Session) -> list[dict]:
+    """Estados de los meses cobrables del becario según el helper único."""
+    if not becario:
+        return []
+
+    estado_aprobado = (
+        db.query(EstadoAportacion)
+        .filter(EstadoAportacion.nombre_estado == "Aprobado")
+        .first()
+    )
+    aprobadas = []
+    if estado_aprobado:
+        aprobadas = (
+            db.query(Aportacion)
+            .filter(
+                Aportacion.num_cuenta == becario.num_cuenta,
+                Aportacion.estado_aportacion_id == estado_aprobado.id,
+            )
+            .all()
+        )
+
+    return meses_aportacion.estado_meses(becario, aprobadas)
+
+
+def _serializar_aportacion(a: Aportacion, db: Session) -> dict:
+    """Aportación en formato de respuesta, con el estado de meses del becario."""
+    becario = (
+        db.query(Becario).filter(Becario.num_cuenta == a.num_cuenta).first()
+    )
+    # Los estados reflejan lo ya aprobado en el sistema, sin contar la
+    # aportación que se está revisando (sigue Pendiente hasta guardarse).
+    estados = _estados_meses_becario(becario, db)
+
+    return {
+        "id": a.id,
+        "num_cuenta": a.num_cuenta,
+        "num_referencia": a.num_referencia,
+        "descripcion": a.descripcion,
+        "ruta_pdf": a.ruta_pdf,
+        "ruta_imagen": a.ruta_imagen,
+        "estado": a.estado.nombre_estado if a.estado else "Desconocido",
+        "meses_aprobados": a.meses_aprobados,
+        "fecha_subida": a.fecha_subida,
+        "comentario": a.comentario,
+        "meses": estados,
+        "primero_pendiente": meses_aportacion.primero_pendiente(estados),
+    }
+
+
 def mis_aportaciones_controller(num_cuenta: str, db:Session):
     aportaciones = db.query(Aportacion).filter(Aportacion.num_cuenta == num_cuenta).all()
 
-    return [
-        {
-            "id": a.id,
-            "num_cuenta": a.num_cuenta,
-            "num_referencia": a.num_referencia,
-            "descripcion": a.descripcion,
-            "ruta_pdf": a.ruta_pdf,
-            "ruta_imagen": a.ruta_imagen,
-            "estado": a.estado.nombre_estado if a.estado else "Desconocido",
-            "meses_aprobados": a.meses_aprobados,
-            "fecha_subida": a.fecha_subida,
-            "comentario": a.comentario
-        }
-        for a in aportaciones
-    ]
+    return [_serializar_aportacion(a, db) for a in aportaciones]
 
 def listar_aportaciones_pendientes_controller(db: Session):
 
     aportaciones = db.query(Aportacion).all()
-    
-    return [
-        {
-            "id": a.id,
-            "num_cuenta": a.num_cuenta,
-            "num_referencia": a.num_referencia,
-            "descripcion": a.descripcion,
-            "ruta_pdf": a.ruta_pdf,
-            "ruta_imagen": a.ruta_imagen,
-            "estado": a.estado.nombre_estado if a.estado else "Desconocido",
-            "meses_aprobados": a.meses_aprobados,
-            "fecha_subida": a.fecha_subida,
-            "comentario": a.comentario
-        }
-        for a in aportaciones
-    ]
+
+    return [_serializar_aportacion(a, db) for a in aportaciones]
