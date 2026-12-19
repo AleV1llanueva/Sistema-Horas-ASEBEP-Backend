@@ -13,7 +13,7 @@ class MesAportacion(BaseModel):
 class AportacionResponse(BaseModel):
     id: int
     num_cuenta: str
-    num_referencia: str
+    num_referencia: Optional[str] = None
     descripcion: Optional[str]
     ruta_pdf: Optional[str] = None
     ruta_imagen: Optional[str] = None
@@ -48,5 +48,5 @@ class RevisionAportacionInput(BaseModel):
     comentario: Optional[str] = Field(default=None, max_length=500)
 
 class AportacionCrear(BaseModel):
-    num_referencia: str
-    descripcion:str
+    num_referencia: Optional[str] = None
+    descripcion: str

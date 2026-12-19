@@ -132,6 +132,68 @@ def test_referencia_con_separadores_no_escapa_de_la_carpeta(
     assert list(carpeta_temporal.iterdir())
 
 
+def test_referencia_vacia_se_guarda_como_none(db, estado_pendiente, carpeta_temporal):
+    resultado = crear_aportacion_controller(
+        num_cuenta="20211000008",
+        num_referencia="   ",
+        archivo_pdf=None,
+        archivo_imagen=_archivo("captura.png", b"\x89PNG dato", "image/png"),
+        descripcion="Sin referencia",
+        db=db,
+    )
+
+    assert resultado["num_referencia"] is None
+    fila = db.query(Aportacion).filter_by(id=resultado["id"]).first()
+    assert fila.num_referencia is None
+    assert "sin-referencia" in resultado["ruta_pdf"]
+
+
+def test_dos_aportaciones_sin_referencia_no_colisionan(
+    db, estado_pendiente, carpeta_temporal
+):
+    primero = crear_aportacion_controller(
+        num_cuenta="20211000009",
+        num_referencia="",
+        archivo_pdf=None,
+        archivo_imagen=_archivo("captura.png", b"\x89PNG dato", "image/png"),
+        descripcion="Primera",
+        db=db,
+    )
+    segundo = crear_aportacion_controller(
+        num_cuenta="20211000009",
+        num_referencia="",
+        archivo_pdf=None,
+        archivo_imagen=_archivo("captura.png", b"\x89PNG dato", "image/png"),
+        descripcion="Segunda",
+        db=db,
+    )
+
+    assert primero["id"] != segundo["id"]
+    assert primero["num_referencia"] is None
+    assert segundo["num_referencia"] is None
+    assert db.query(Aportacion).count() == 2
+
+
+def test_comprobante_mayor_a_10mb_devuelve_400(
+    db, estado_pendiente, carpeta_temporal
+):
+    grande = b"%PDF" + b"0" * (10 * 1024 * 1024 + 1)
+
+    with pytest.raises(HTTPException) as error:
+        crear_aportacion_controller(
+            num_cuenta="20211000010",
+            num_referencia="AP-GRANDE",
+            archivo_pdf=_archivo("grande.pdf", grande, "application/pdf"),
+            archivo_imagen=None,
+            descripcion="Demasiado grande",
+            db=db,
+        )
+
+    assert error.value.status_code == 400
+    assert "10 MB" in error.value.detail
+    assert db.query(Aportacion).count() == 0
+
+
 def test_referencia_duplicada_devuelve_400(db, estado_pendiente, carpeta_temporal):
     argumentos = {
         "num_cuenta": "20211000007",

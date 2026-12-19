@@ -38,6 +38,9 @@ EXTENSIONES_PDF = tuple(TIPOS_PDF)
 EXTENSIONES_IMAGEN = tuple(TIPOS_IMAGEN)
 EXTENSIONES_COMPROBANTE = EXTENSIONES_PDF + EXTENSIONES_IMAGEN
 
+# Tamaño máximo del comprobante: 10 MB.
+MAX_TAMANO_COMPROBANTE = 10 * 1024 * 1024
+
 TIPOS_MIME_POR_EXTENSION = {
     extension: mime
     for extension, (mime, _) in {**TIPOS_PDF, **TIPOS_IMAGEN}.items()
@@ -80,7 +83,29 @@ def _validar_comprobante(archivo: UploadFile, tipo_esperado: str) -> str:
             detail="El tipo del archivo enviado no corresponde a su extensión",
         )
 
+    _validar_tamano_comprobante(archivo)
+
     return extension
+
+
+def _validar_tamano_comprobante(archivo: UploadFile) -> None:
+    """Rechaza comprobantes que superen el máximo permitido (10 MB)."""
+    tamano = None
+
+    try:
+        archivo.file.seek(0, os.SEEK_END)
+        tamano = archivo.file.tell()
+        archivo.file.seek(0)
+    except (AttributeError, OSError, ValueError):
+        # Si el stream no permite medir, se continúa; el archivo se
+        # guarda igual y la validación de tamaño no bloquea casos raros.
+        return
+
+    if tamano is not None and tamano > MAX_TAMANO_COMPROBANTE:
+        raise HTTPException(
+            status_code=400,
+            detail="El comprobante no puede superar los 10 MB",
+        )
 
 
 def _guardar_comprobante(
@@ -146,12 +171,9 @@ def crear_aportacion_controller(
     descripcion: str,
     db: Session,
 ):
-    num_referencia = (num_referencia or "").strip()
-    if not num_referencia:
-        raise HTTPException(
-            status_code=400,
-            detail="El número de referencia es obligatorio",
-        )
+    # El número de referencia es opcional: si viene vacío se guarda NULL
+    # para no romper la restricción UNIQUE con strings vacíos repetidos.
+    num_referencia = (num_referencia or "").strip() or None
 
     if not archivo_pdf and not archivo_imagen:
         raise HTTPException(
@@ -166,12 +188,17 @@ def crear_aportacion_controller(
         _validar_comprobante(archivo_imagen, "imagen") if archivo_imagen else None
     )
 
-    existente = db.query(Aportacion).filter(Aportacion.num_referencia == num_referencia).first()
-    if existente:
-        raise HTTPException(
-            status_code=400,
-            detail="El número de referencia ya fue utilizado"
+    if num_referencia:
+        existente = (
+            db.query(Aportacion)
+            .filter(Aportacion.num_referencia == num_referencia)
+            .first()
         )
+        if existente:
+            raise HTTPException(
+                status_code=400,
+                detail="El número de referencia ya fue utilizado",
+            )
 
     estado_pendiente = db.query(EstadoAportacion).filter(EstadoAportacion.nombre_estado == "Pendiente").first()
     if not estado_pendiente:
@@ -184,15 +211,17 @@ def crear_aportacion_controller(
     ruta_pdf: str | None = None
     ruta_imagen: str | None = None
     try:
+        referencia_archivo = num_referencia or "sin-referencia"
+
         if archivo_pdf and extension_pdf:
             ruta_pdf = _guardar_comprobante(
-                archivo_pdf, extension_pdf, num_cuenta, num_referencia
+                archivo_pdf, extension_pdf, num_cuenta, referencia_archivo
             )
             rutas_guardadas.append(ruta_pdf)
 
         if archivo_imagen and extension_imagen:
             ruta_imagen = _guardar_comprobante(
-                archivo_imagen, extension_imagen, num_cuenta, num_referencia
+                archivo_imagen, extension_imagen, num_cuenta, referencia_archivo
             )
             rutas_guardadas.append(ruta_imagen)
 
@@ -693,7 +722,9 @@ def listar_aportaciones_pendientes_controller(
         ).filter(
             or_(
                 func.lower(Aportacion.num_cuenta).like(patron),
-                func.lower(Aportacion.num_referencia).like(patron),
+                func.lower(func.coalesce(Aportacion.num_referencia, "")).like(
+                    patron
+                ),
                 func.lower(func.coalesce(Aportacion.descripcion, "")).like(
                     patron
                 ),

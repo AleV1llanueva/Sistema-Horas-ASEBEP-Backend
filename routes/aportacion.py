@@ -23,7 +23,7 @@ router = APIRouter()
 @becario
 def crear_aportacion(
     request: Request,
-    num_referencia: str = Form(...),
+    num_referencia: str | None = Form(None),
     descripcion: str = Form(...),
     archivo_pdf: UploadFile | None = File(None),
     archivo_imagen: UploadFile | None = File(None),

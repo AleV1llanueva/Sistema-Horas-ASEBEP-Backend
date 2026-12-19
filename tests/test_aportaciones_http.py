@@ -217,6 +217,101 @@ def test_post_exitoso_devuelve_json_con_todos_los_campos(
     assert cuerpo["ruta_pdf"] == cuerpo["ruta_imagen"]
 
 
+def test_post_sin_referencia_guarda_null_y_responde_200(
+    db, cliente, estado_pendiente
+):
+    respuesta = cliente.post(
+        "/aportaciones",
+        headers=cabecera(),
+        data={"num_referencia": "", "descripcion": "sin referencia"},
+        files={
+            "archivo_imagen": (
+                "captura.png",
+                io.BytesIO(b"\x89PNG dato"),
+                "image/png",
+            )
+        },
+    )
+
+    assert respuesta.status_code == 200
+    assert respuesta.json()["num_referencia"] is None
+
+    fila = db.query(Aportacion).filter_by(id=respuesta.json()["id"]).first()
+    assert fila.num_referencia is None
+
+
+def test_post_sin_campo_referencia_responde_200(
+    cliente, estado_pendiente
+):
+    respuesta = cliente.post(
+        "/aportaciones",
+        headers=cabecera(),
+        data={"descripcion": "sin campo referencia"},
+        files={
+            "archivo_pdf": (
+                "comprobante.pdf",
+                io.BytesIO(b"%PDF dato"),
+                "application/pdf",
+            )
+        },
+    )
+
+    assert respuesta.status_code == 200
+    assert respuesta.json()["num_referencia"] is None
+
+
+def test_pendientes_acepta_referencia_null_y_busqueda_no_falla(
+    db, cliente, estado_pendiente
+):
+    sin_referencia = Aportacion(
+        num_cuenta=CUENTA,
+        num_referencia=None,
+        descripcion="pago sin referencia",
+        ruta_pdf=f"{controlador.CARPETA_DESTINO}/sin.pdf",
+        estado_aportacion_id=estado_pendiente.id,
+    )
+    db.add(sin_referencia)
+    db.commit()
+
+    todas = cliente.get(
+        "/aportaciones/pendientes",
+        headers=cabecera("Admin Aportaciones"),
+    )
+    assert todas.status_code == 200
+    assert todas.json()[0]["num_referencia"] is None
+
+    buscando = cliente.get(
+        "/aportaciones/pendientes",
+        params={"pagina": 1, "limite": 10, "busqueda": "sin referencia"},
+        headers=cabecera("Admin Aportaciones"),
+    )
+    assert buscando.status_code == 200
+    assert buscando.json()["total"] == 1
+
+
+def test_post_comprobante_mayor_a_10mb_responde_json_400(
+    cliente, estado_pendiente
+):
+    grande = b"%PDF" + b"0" * (10 * 1024 * 1024 + 1)
+
+    respuesta = cliente.post(
+        "/aportaciones",
+        headers=cabecera(),
+        data={"num_referencia": "AP-GRANDE", "descripcion": "pago"},
+        files={
+            "archivo_pdf": (
+                "grande.pdf",
+                io.BytesIO(grande),
+                "application/pdf",
+            )
+        },
+    )
+
+    assert respuesta.status_code == 400
+    assert "application/json" in respuesta.headers["content-type"]
+    assert "10 MB" in respuesta.json()["detail"]
+
+
 def _becario(db, **kwargs):
     """Becario con inicio válido desde 2025-01 (periodo cobrable abierto)."""
     datos = {
